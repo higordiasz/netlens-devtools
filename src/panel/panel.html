@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetLens</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <section>
+          <h1>NetLens</h1>
+          <p>Network request and response inspector for Chrome DevTools.</p>
+        </section>
+        <section class="topbar-actions">
+          <span id="counter" class="counter">0 requests</span>
+          <button id="clearButton" class="button button-secondary" type="button">Clear</button>
+        </section>
+      </header>
+
+      <section class="filters" aria-label="Network filters">
+        <label>
+          Endpoint
+          <input id="endpointFilter" type="search" placeholder="/api/orders, graphql, status..." />
+        </label>
+        <label>
+          Method
+          <select id="methodFilter">
+            <option value="all">All</option>
+            <option>GET</option>
+            <option>POST</option>
+            <option>PUT</option>
+            <option>PATCH</option>
+            <option>DELETE</option>
+            <option>OPTIONS</option>
+          </select>
+        </label>
+        <label>
+          Kind
+          <select id="kindFilter">
+            <option value="all">All</option>
+            <option value="api">API</option>
+            <option value="graphql">GraphQL</option>
+            <option value="document">Document</option>
+            <option value="file">File</option>
+            <option value="asset">Asset</option>
+            <option value="other">Other</option>
+          </select>
+        </label>
+        <label>
+          Status
+          <select id="statusFilter">
+            <option value="all">All</option>
+            <option value="2xx">2xx</option>
+            <option value="3xx">3xx</option>
+            <option value="4xx">4xx</option>
+            <option value="5xx">5xx</option>
+            <option value="failed">Failed</option>
+          </select>
+        </label>
+        <label>
+          Body
+          <select id="bodyFilter">
+            <option value="all">All</option>
+            <option value="json">JSON</option>
+            <option value="xml">XML</option>
+            <option value="text">Text</option>
+            <option value="javascript">JavaScript</option>
+            <option value="messagepack">MessagePack</option>
+            <option value="binary">Binary/Hex</option>
+          </select>
+        </label>
+        <label class="checkbox-label">
+          <input id="authFilter" type="checkbox" />
+          Has auth
+        </label>
+      </section>
+
+      <section class="workspace">
+        <aside class="request-list" aria-label="Requests">
+          <div class="request-list-header">
+            <span>Method</span>
+            <span>Status</span>
+            <span>Endpoint</span>
+            <span>Kind</span>
+            <span>Time</span>
+          </div>
+          <div id="requestRows" class="request-rows empty-state">
+            Open DevTools before loading the page, then reload to capture all requests.
+          </div>
+        </aside>
+
+        <section class="details" aria-label="Request details">
+          <div id="emptyDetails" class="empty-details">
+            <h2>No request selected</h2>
+            <p>Select a request to inspect headers, params, cookies, raw data, body and auth details.</p>
+          </div>
+
+          <div id="detailsContent" class="details-content hidden">
+            <section class="details-header">
+              <div>
+                <div class="badges">
+                  <span id="selectedMethod" class="badge"></span>
+                  <span id="selectedStatus" class="badge"></span>
+                  <span id="selectedKind" class="badge"></span>
+                </div>
+                <h2 id="selectedUrl"></h2>
+              </div>
+              <button id="copyCurlButton" class="button" type="button">Copy cURL</button>
+            </section>
+
+            <nav class="section-tabs" aria-label="Request or response">
+              <button class="section-tab active" data-section="request" type="button">Request</button>
+              <button class="section-tab" data-section="response" type="button">Response</button>
+            </nav>
+
+            <section id="requestSection" class="data-section">
+              <nav class="data-tabs" aria-label="Request tabs">
+                <button class="data-tab active" data-group="request" data-tab="headers" type="button">Headers</button>
+                <button class="data-tab" data-group="request" data-tab="params" type="button">Params</button>
+                <button class="data-tab" data-group="request" data-tab="cookies" type="button">Cookies</button>
+                <button class="data-tab" data-group="request" data-tab="auth" type="button">Auth</button>
+                <button class="data-tab" data-group="request" data-tab="body" type="button">Body</button>
+                <button class="data-tab" data-group="request" data-tab="raw" type="button">Raw</button>
+              </nav>
+              <div id="requestTabContent" class="tab-content"></div>
+            </section>
+
+            <section id="responseSection" class="data-section hidden">
+              <nav class="data-tabs" aria-label="Response tabs">
+                <button class="data-tab active" data-group="response" data-tab="headers" type="button">Headers</button>
+                <button class="data-tab" data-group="response" data-tab="cookies" type="button">Cookies</button>
+                <button class="data-tab" data-group="response" data-tab="preview" type="button">Preview</button>
+                <button class="data-tab" data-group="response" data-tab="body" type="button">Body</button>
+                <button class="data-tab" data-group="response" data-tab="raw" type="button">Raw</button>
+              </nav>
+              <div id="responseTabContent" class="tab-content"></div>
+            </section>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <template id="formatSwitcherTemplate">
+      <div class="format-switcher" role="group" aria-label="Body format">
+        <button class="format-button active" data-format="text" type="button">Text</button>
+        <button class="format-button" data-format="json" type="button">JSON</button>
+        <button class="format-button" data-format="hex" type="button">Hex</button>
+        <button class="format-button" data-format="messagepack" type="button">MessagePack</button>
+        <button class="format-button" data-format="xml" type="button">XML</button>
+        <button class="format-button" data-format="javascript" type="button">JavaScript</button>
+      </div>
+    </template>
+
+    <script type="module" src="./panel.js"></script>
+  </body>
+</html>
