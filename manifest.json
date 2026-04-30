@@ -3,6 +3,9 @@
   "name": "NetLens DevTools Inspector",
   "description": "A Chrome DevTools panel to inspect network requests and responses with raw, parsed and preview views.",
   "version": "0.1.0",
+  "permissions": [
+    "downloads"
+  ],
   "devtools_page": "src/devtools/devtools.html",
   "icons": {
     "16": "assets/icon16.png",

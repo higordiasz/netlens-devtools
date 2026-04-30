@@ -1,4 +1,7 @@
 const MAX_REQUESTS = 500;
+const EXPORT_TOOL_NAME = 'NetLens DevTools Inspector';
+const FALLBACK_EXTENSION_VERSION = '0.1.0';
+const REDACTED_VALUE = '[REDACTED]';
 
 const state = {
   requests: [],
@@ -29,8 +32,12 @@ const elements = {
   selectedMethod: document.querySelector('#selectedMethod'),
   selectedStatus: document.querySelector('#selectedStatus'),
   selectedKind: document.querySelector('#selectedKind'),
+  selectedHost: document.querySelector('#selectedHost'),
+  selectedPath: document.querySelector('#selectedPath'),
   selectedUrl: document.querySelector('#selectedUrl'),
   copyCurlButton: document.querySelector('#copyCurlButton'),
+  exportJsonButton: document.querySelector('#exportJsonButton'),
+  exportTxtButton: document.querySelector('#exportTxtButton'),
   requestSection: document.querySelector('#requestSection'),
   responseSection: document.querySelector('#responseSection'),
   requestTabContent: document.querySelector('#requestTabContent'),
@@ -43,18 +50,39 @@ const requestHeaderNamesWithSensitiveValues = [
   'proxy-authorization',
   'x-api-key',
   'api-key',
-  'cookie'
+  'cookie',
+  'set-cookie',
+  'token'
 ];
 
 const authQueryKeys = [
   'access_token',
+  'refresh_token',
   'id_token',
   'token',
   'api_key',
   'apikey',
   'client_secret',
+  'password',
+  'secret',
   'signature',
   'jwt'
+];
+
+const sensitiveNameFragments = [
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+  'token',
+  'bearer',
+  'access_token',
+  'refresh_token',
+  'password',
+  'passwd',
+  'secret',
+  'sensitive_string_value'
 ];
 
 const staticFileExtensions = new Set([
@@ -120,6 +148,14 @@ function bindUiEvents() {
       elements.copyCurlButton.textContent = 'Copy cURL';
     }, 1000);
   });
+
+  elements.exportJsonButton.addEventListener('click', () => {
+    exportSelectedRequest('json', elements.exportJsonButton);
+  });
+
+  elements.exportTxtButton.addEventListener('click', () => {
+    exportSelectedRequest('txt', elements.exportTxtButton);
+  });
 }
 
 async function captureRequest(harRequest) {
@@ -156,9 +192,12 @@ function normalizeHarEntry(entry, responseBody) {
   const requestMimeType = request.postData?.mimeType ?? getHeader(requestHeaders, 'content-type') ?? '';
   const responseMimeType = response.content?.mimeType ?? getHeader(responseHeaders, 'content-type') ?? '';
   const decodedResponseText = decodeBody(responseBody.content, responseBody.encoding);
-  const bodyType = detectBodyType(responseMimeType, decodedResponseText || requestBodyText);
+  const requestBodyType = detectBodyType(requestMimeType, requestBodyText);
+  const responseBodyType = detectBodyType(responseMimeType, decodedResponseText);
+  const bodyType = decodedResponseText ? responseBodyType : requestBodyType;
   const method = request.method ?? 'GET';
   const status = Number(response.status || 0);
+  const resourceType = normalizeResourceType(entry._resourceType, responseMimeType);
   const kind = classifyRequest({
     url,
     method,
@@ -179,6 +218,8 @@ function normalizeHarEntry(entry, responseBody) {
     path: url ? `${url.pathname}${url.search}` : request.url ?? '',
     status,
     statusText: response.statusText ?? '',
+    resourceType,
+    resourceTypeFilter: resourceTypeToFilterValue(resourceType),
     kind,
     bodyType,
     har: entry,
@@ -188,6 +229,7 @@ function normalizeHarEntry(entry, responseBody) {
       cookies: parseRequestCookies(request.cookies ?? [], requestHeaders),
       auth: extractAuth(requestHeaders, url),
       mimeType: requestMimeType,
+      bodyType: requestBodyType,
       body: requestBodyText,
       raw: ''
     },
@@ -195,6 +237,7 @@ function normalizeHarEntry(entry, responseBody) {
       headers: responseHeaders,
       cookies: parseResponseCookies(response.cookies ?? [], responseHeaders),
       mimeType: responseMimeType,
+      bodyType: responseBodyType,
       body: decodedResponseText,
       raw: '',
       bodyEncoding: responseBody.encoding,
@@ -247,11 +290,11 @@ function renderList() {
     });
 
     row.append(
-      createPill(request.method, 'method'),
-      createPill(String(request.status || '—'), `status-pill ${statusClass(request.status)}`),
+      createPill(request.method, `method ${methodClass(request.method)}`),
+      createPill(String(request.status || 'n/a'), `status-pill ${statusClass(request.status)}`),
       createUrlCell(request),
-      createPill(request.kind, 'kind-pill'),
-      createText('span', request.timeMs ? `${request.timeMs} ms` : '—', 'time-cell')
+      createPill(request.resourceType, `kind-pill ${resourceTypeClass(request.resourceType)}`),
+      createText('span', request.timeMs ? `${request.timeMs} ms` : 'n/a', 'time-cell')
     );
 
     fragment.append(row);
@@ -267,10 +310,16 @@ function renderDetails() {
 
   if (!request) return;
 
+  elements.selectedMethod.className = `badge method ${methodClass(request.method)}`;
+  elements.selectedStatus.className = `badge status-pill ${statusClass(request.status)}`;
+  elements.selectedKind.className = `badge kind-pill ${resourceTypeClass(request.resourceType)}`;
   elements.selectedMethod.textContent = request.method;
   elements.selectedStatus.textContent = request.status ? `${request.status} ${request.statusText}` : 'No status';
-  elements.selectedKind.textContent = request.kind;
+  elements.selectedKind.textContent = request.resourceType;
+  elements.selectedHost.textContent = request.host || 'Unknown host';
+  elements.selectedPath.textContent = request.path || request.url || '/';
   elements.selectedUrl.textContent = request.url;
+  elements.selectedUrl.title = request.url;
 
   document.querySelectorAll('.section-tab').forEach((button) => {
     button.classList.toggle('active', button.dataset.section === state.section);
@@ -296,9 +345,9 @@ function renderActiveTab(request) {
 
 function renderRequestTab(request) {
   const tab = state.tabs.request;
-  if (tab === 'headers') return renderTable(elements.requestTabContent, request.request.headers);
-  if (tab === 'params') return renderTable(elements.requestTabContent, request.request.params);
-  if (tab === 'cookies') return renderTable(elements.requestTabContent, request.request.cookies);
+  if (tab === 'headers') return renderTable(elements.requestTabContent, request.request.headers, 'No request headers available.');
+  if (tab === 'params') return renderTable(elements.requestTabContent, request.request.params, 'No query params available.');
+  if (tab === 'cookies') return renderTable(elements.requestTabContent, request.request.cookies, 'No request cookies available.');
   if (tab === 'auth') return renderAuth(elements.requestTabContent, request.request.auth);
   if (tab === 'body') return renderBody(elements.requestTabContent, request.request.body, request.request.mimeType, 'request');
   if (tab === 'raw') return renderCode(elements.requestTabContent, request.request.raw || 'No raw request available.');
@@ -306,16 +355,16 @@ function renderRequestTab(request) {
 
 function renderResponseTab(request) {
   const tab = state.tabs.response;
-  if (tab === 'headers') return renderTable(elements.responseTabContent, request.response.headers);
-  if (tab === 'cookies') return renderTable(elements.responseTabContent, request.response.cookies);
+  if (tab === 'headers') return renderTable(elements.responseTabContent, request.response.headers, 'No response headers available.');
+  if (tab === 'cookies') return renderTable(elements.responseTabContent, request.response.cookies, 'No response cookies available.');
   if (tab === 'preview') return renderPreview(elements.responseTabContent, request);
   if (tab === 'body') return renderBody(elements.responseTabContent, request.response.body, request.response.mimeType, 'response', request.response.bodyReadError);
   if (tab === 'raw') return renderCode(elements.responseTabContent, request.response.raw || 'No raw response available.');
 }
 
-function renderTable(container, rows) {
+function renderTable(container, rows, emptyText = 'No data available.') {
   if (!rows || rows.length === 0) {
-    container.replaceChildren(createEmptyBlock('No data available.'));
+    container.replaceChildren(createEmptyBlock(emptyText));
     return;
   }
 
@@ -381,10 +430,11 @@ function renderBody(container, bodyText, mimeType, side, readError) {
 
 function renderBodyFormat(bodyText, mimeType, format) {
   try {
-    if (format === 'json') return createCodeBlock(formatJson(bodyText));
+    if (format === 'json') return createHighlightedCodeBlock(formatJson(bodyText), 'json');
+    if (format === 'form') return renderFormBody(bodyText);
     if (format === 'hex') return createCodeBlock(toHex(bodyText));
     if (format === 'xml') return createCodeBlock(formatXml(bodyText));
-    if (format === 'javascript') return createCodeBlock(bodyText);
+    if (format === 'javascript') return createHighlightedCodeBlock(bodyText, 'javascript');
     if (format === 'messagepack') return createWarningBlock('MessagePack decoding is planned for the next iteration. For now, inspect the payload using Hex or Raw.');
     return createCodeBlock(bodyText);
   } catch (error) {
@@ -428,7 +478,59 @@ function renderPreview(container, request) {
     return;
   }
 
+  if (isProbablyFormUrlEncoded(mimeType, body)) {
+    container.replaceChildren(renderFormBody(body));
+    return;
+  }
+
   container.replaceChildren(createCodeBlock(body));
+}
+
+function renderFormBody(bodyText) {
+  const rows = parseFormUrlEncoded(bodyText);
+
+  if (rows.length === 0) {
+    return createWarningBlock('Could not parse this body as application/x-www-form-urlencoded.');
+  }
+
+  return createFormTable(rows);
+}
+
+function createFormTable(rows) {
+  const table = document.createElement('table');
+  table.className = 'table form-table';
+  const tbody = document.createElement('tbody');
+
+  rows.forEach((row) => {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    const td = document.createElement('td');
+    th.textContent = row.name;
+    appendFormValue(td, row.name, row.value);
+    tr.append(th, td);
+    tbody.append(tr);
+  });
+
+  table.append(tbody);
+  return table;
+}
+
+function appendFormValue(container, name, value) {
+  if (isSensitiveName(name)) {
+    container.textContent = REDACTED_VALUE;
+    return;
+  }
+
+  if (isProbablyJson('', value)) {
+    try {
+      container.append(createHighlightedCodeBlock(redactFormValue(name, value), 'json'));
+      return;
+    } catch (error) {
+      // Use plain text below when the value only looks like JSON.
+    }
+  }
+
+  container.textContent = redactFormValue(name, value);
 }
 
 function getFilteredRequests() {
@@ -442,12 +544,18 @@ function getFilteredRequests() {
   return state.requests.filter((request) => {
     if (endpoint && !`${request.url} ${request.status} ${request.statusText}`.toLowerCase().includes(endpoint)) return false;
     if (method !== 'all' && request.method !== method) return false;
-    if (kind !== 'all' && request.kind !== kind) return false;
+    if (kind !== 'all' && request.resourceTypeFilter !== kind) return false;
     if (!matchesStatusFilter(request.status, statusFilter)) return false;
-    if (bodyFilter !== 'all' && request.bodyType !== bodyFilter) return false;
+    if (bodyFilter !== 'all' && !matchesBodyFilter(request, bodyFilter)) return false;
     if (onlyAuth && request.request.auth.length === 0) return false;
     return true;
   });
+}
+
+function matchesBodyFilter(request, filter) {
+  return request.bodyType === filter
+    || request.request.bodyType === filter
+    || request.response.bodyType === filter;
 }
 
 function matchesStatusFilter(status, filter) {
@@ -547,10 +655,12 @@ function extractAuth(headers, url) {
 
 function detectBodyType(mimeType = '', body = '') {
   const normalized = mimeType.toLowerCase();
+  if (normalized.includes('application/x-www-form-urlencoded')) return 'form';
   if (normalized.includes('json') || isProbablyJson(normalized, body)) return 'json';
   if (normalized.includes('xml') || isProbablyXml(normalized, body)) return 'xml';
   if (normalized.includes('javascript') || normalized.includes('ecmascript')) return 'javascript';
   if (normalized.includes('msgpack') || normalized.includes('messagepack') || normalized.includes('x-msgpack')) return 'messagepack';
+  if (isProbablyFormUrlEncoded('', body)) return 'form';
   if (normalized.startsWith('text/') || normalized.includes('html')) return 'text';
   if (!body) return 'text';
   return hasBinaryCharacters(body) ? 'binary' : 'text';
@@ -568,6 +678,25 @@ function classifyRequest({ url, method, resourceType, requestMimeType, responseM
   if (['script', 'stylesheet', 'image', 'font', 'media'].includes(resourceType) || mime.startsWith('image/') || mime.includes('font')) return 'asset';
   if (mime.includes('json') || ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || path.startsWith('/api/')) return 'api';
   return 'other';
+}
+
+function normalizeResourceType(resourceType = '', responseMimeType = '') {
+  const normalized = String(resourceType || '').toLowerCase();
+  const mime = String(responseMimeType || '').toLowerCase();
+
+  if (normalized === 'xhr' || normalized === 'fetch' || normalized === 'xmlhttprequest') return 'xhr/fetch';
+  if (normalized === 'stylesheet') return 'css';
+  if (['document', 'script', 'image', 'font'].includes(normalized)) return normalized;
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.includes('font')) return 'font';
+  if (mime.includes('javascript') || mime.includes('ecmascript')) return 'script';
+  if (mime.includes('css')) return 'css';
+  if (mime.includes('html')) return 'document';
+  return 'other';
+}
+
+function resourceTypeToFilterValue(resourceType) {
+  return resourceType === 'xhr/fetch' ? 'xhr-fetch' : resourceType;
 }
 
 function decodeBody(content = '', encoding = '') {
@@ -600,6 +729,298 @@ function buildRawResponse(model) {
   return lines.join('\n');
 }
 
+function exportSelectedRequest(format, triggerButton) {
+  const selected = getSelectedRequest();
+  if (!selected) return;
+
+  const payload = buildExportPayload(selected, format);
+  const blob = new Blob([payload.content], { type: payload.mimeType });
+  const objectUrl = URL.createObjectURL(blob);
+
+  setTemporaryButtonText(triggerButton, 'Preparing...');
+
+  chrome.downloads.download({
+    url: objectUrl,
+    filename: buildExportFileName(selected, payload.extension),
+    saveAs: true
+  }, () => {
+    const error = chrome.runtime.lastError;
+    URL.revokeObjectURL(objectUrl);
+
+    if (error) {
+      console.warn('NetLens export failed:', error.message);
+      setTemporaryButtonText(triggerButton, 'Export failed');
+      return;
+    }
+
+    setTemporaryButtonText(triggerButton, 'Exported');
+  });
+}
+
+function buildExportPayload(model, format) {
+  const exportModel = buildExportModel(model);
+
+  if (format === 'txt') {
+    return {
+      content: buildTxtExport(exportModel),
+      extension: 'txt',
+      mimeType: 'text/plain;charset=utf-8'
+    };
+  }
+
+  return {
+    content: JSON.stringify(exportModel, null, 2),
+    extension: 'json',
+    mimeType: 'application/json;charset=utf-8'
+  };
+}
+
+function buildExportModel(model) {
+  const requestBody = buildExportBody(model.request.body, model.request.mimeType);
+  const responseBody = buildExportBody(model.response.body, model.response.mimeType);
+
+  return {
+    exportedAt: new Date().toISOString(),
+    tool: EXPORT_TOOL_NAME,
+    version: getExtensionVersion(),
+    request: {
+      method: model.method,
+      url: redactUrlSensitiveParams(model.url),
+      status: model.status,
+      statusText: model.statusText,
+      resourceType: model.resourceType,
+      startedDateTime: model.startedAt.toISOString(),
+      time: model.timeMs,
+      headers: redactNameValueRows(model.request.headers),
+      queryParams: redactNameValueRows(model.request.params),
+      cookies: redactNameValueRows(model.request.cookies, { redactAllValues: true }),
+      auth: {
+        items: redactAuthItems(model.request.auth)
+      },
+      body: requestBody,
+      raw: {
+        text: redactInlineSensitiveText(model.request.raw)
+      }
+    },
+    response: {
+      status: model.status,
+      statusText: model.statusText,
+      headers: redactNameValueRows(model.response.headers),
+      cookies: redactNameValueRows(model.response.cookies, { redactAllValues: true }),
+      body: responseBody,
+      raw: {
+        text: redactInlineSensitiveText(model.response.raw)
+      }
+    }
+  };
+}
+
+function buildExportBody(text, mimeType) {
+  const parsedJson = parseJsonForExport(text, mimeType);
+  const parsedForm = parseFormForExport(text, mimeType);
+
+  if (parsedForm.ok) {
+    return {
+      mimeType: mimeType || '',
+      text: serializeFormRows(parsedForm.rows),
+      parsedJson: null,
+      parsedForm: parsedForm.rows
+    };
+  }
+
+  return {
+    mimeType: mimeType || '',
+    text: parsedJson.ok ? JSON.stringify(parsedJson.value, null, 2) : redactInlineSensitiveText(text || ''),
+    parsedJson: parsedJson.ok ? parsedJson.value : null,
+    parsedForm: null
+  };
+}
+
+function parseJsonForExport(text, mimeType) {
+  if (!text || !isProbablyJson(mimeType, text)) {
+    return { ok: false, value: null };
+  }
+
+  try {
+    return { ok: true, value: redactJsonValue(JSON.parse(text)) };
+  } catch (error) {
+    return { ok: false, value: null };
+  }
+}
+
+function parseFormForExport(text, mimeType) {
+  if (!text || !isProbablyFormUrlEncoded(mimeType, text)) {
+    return { ok: false, rows: [] };
+  }
+
+  const rows = parseFormUrlEncoded(text).map((row) => ({
+    name: row.name,
+    value: redactFormValue(row.name, row.value)
+  }));
+
+  return { ok: rows.length > 0, rows };
+}
+
+function redactFormValue(name, value) {
+  if (isSensitiveName(name)) return REDACTED_VALUE;
+
+  if (isProbablyJson('', value)) {
+    try {
+      return JSON.stringify(redactJsonValue(JSON.parse(value)), null, 2);
+    } catch (error) {
+      // Use inline redaction below when the decoded value only looks like JSON.
+    }
+  }
+
+  return redactInlineSensitiveText(value);
+}
+
+function serializeFormRows(rows) {
+  const params = new URLSearchParams();
+  rows.forEach((row) => params.append(row.name, row.value));
+  return params.toString().replaceAll('%5BREDACTED%5D', REDACTED_VALUE);
+}
+
+function redactJsonValue(value, key = '') {
+  if (isSensitiveName(key)) return REDACTED_VALUE;
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonValue(item));
+  }
+
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([childKey, childValue]) => [
+        childKey,
+        redactJsonValue(childValue, childKey)
+      ])
+    );
+  }
+
+  if (typeof value === 'string' && hasSensitiveValue(value)) {
+    return REDACTED_VALUE;
+  }
+
+  return value;
+}
+
+function redactNameValueRows(rows, options = {}) {
+  return (rows ?? []).map((row) => {
+    const name = row.name ?? row.key ?? '';
+    const redacted = { ...row };
+
+    if ('value' in redacted) {
+      redacted.value = options.redactAllValues ? REDACTED_VALUE : redactValue(name, redacted.value);
+    }
+
+    return redacted;
+  });
+}
+
+function redactAuthItems(items) {
+  return (items ?? []).map((item) => ({
+    ...item,
+    value: REDACTED_VALUE
+  }));
+}
+
+function buildTxtExport(exportModel) {
+  const lines = [
+    'NetLens Export',
+    `Exported At: ${exportModel.exportedAt}`,
+    `Method: ${exportModel.request.method}`,
+    `URL: ${exportModel.request.url}`,
+    `Status: ${formatStatus(exportModel.response.status, exportModel.response.statusText)}`,
+    `Resource Type: ${exportModel.request.resourceType}`,
+    `Time: ${exportModel.request.time} ms`,
+    '',
+    formatTxtSection('Request Headers', formatNameValueRows(exportModel.request.headers)),
+    formatTxtSection('Request Query Params', formatNameValueRows(exportModel.request.queryParams)),
+    formatTxtSection('Request Cookies', formatNameValueRows(exportModel.request.cookies)),
+    formatTxtSection('Request Auth', formatAuthRows(exportModel.request.auth.items)),
+    formatTxtSection('Request Body', formatBodyForTxt(exportModel.request.body)),
+    formatTxtSection('Response Headers', formatNameValueRows(exportModel.response.headers)),
+    formatTxtSection('Response Cookies', formatNameValueRows(exportModel.response.cookies)),
+    formatTxtSection('Response Body', formatBodyForTxt(exportModel.response.body))
+  ];
+
+  return lines.join('\n');
+}
+
+function formatTxtSection(title, body) {
+  return `== ${title} ==\n${body || 'No data available.'}\n`;
+}
+
+function formatNameValueRows(rows) {
+  if (!rows || rows.length === 0) return 'No data available.';
+
+  return rows.map((row) => {
+    const name = row.name ?? row.key ?? '';
+    const value = row.value ?? '';
+    const extra = Object.entries(row)
+      .filter(([key]) => !['name', 'key', 'value'].includes(key))
+      .map(([key, itemValue]) => `${key}=${itemValue}`)
+      .join(', ');
+    return extra ? `${name}: ${value} (${extra})` : `${name}: ${value}`;
+  }).join('\n');
+}
+
+function formatBodyForTxt(body) {
+  if (!body) return 'No body available.';
+  if (body.parsedForm) return formatNameValueRows(body.parsedForm);
+  return body.text || 'No body available.';
+}
+
+function formatAuthRows(rows) {
+  if (!rows || rows.length === 0) return 'No auth data found.';
+  return rows.map((row) => `${row.source}: ${row.name}: ${row.value}`).join('\n');
+}
+
+function formatStatus(status, statusText) {
+  if (!status) return 'No status';
+  return statusText ? `${status} ${statusText}` : String(status);
+}
+
+function buildExportFileName(model, extension) {
+  const url = safeUrl(model.url);
+  const host = url?.host || 'unknown-host';
+  const path = url?.pathname?.replace(/^\/+/, '').replace(/\/+/g, '_') || 'root';
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return sanitizeFileName(`netlens_${model.method}_${host}_${path}_${timestamp}.${extension}`);
+}
+
+function sanitizeFileName(fileName) {
+  const cleaned = String(fileName)
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/\s+/g, '-')
+    .replace(/_+/g, '_')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '');
+
+  const extensionMatch = cleaned.match(/\.([a-z0-9]+)$/i);
+  const extension = extensionMatch ? extensionMatch[1] : 'txt';
+  const base = extensionMatch ? cleaned.slice(0, -(extension.length + 1)) : cleaned;
+  return `${base.slice(0, 140) || 'netlens_export'}.${extension}`;
+}
+
+function setTemporaryButtonText(button, text) {
+  if (!button) return;
+  const originalText = button.dataset.originalText || button.textContent;
+  button.dataset.originalText = originalText;
+  button.textContent = text;
+  window.setTimeout(() => {
+    button.textContent = originalText;
+  }, 1200);
+}
+
+function getExtensionVersion() {
+  try {
+    return chrome.runtime.getManifest().version || FALLBACK_EXTENSION_VERSION;
+  } catch (error) {
+    return FALLBACK_EXTENSION_VERSION;
+  }
+}
+
 function toCurl(model) {
   const parts = [`curl ${shellQuote(model.url)}`, `-X ${shellQuote(model.method)}`];
   model.request.headers.forEach((header) => {
@@ -621,6 +1042,22 @@ function isProbablyJson(mimeType = '', body = '') {
   return mimeType.includes('json') || (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'));
 }
 
+function isProbablyFormUrlEncoded(mimeType = '', body = '') {
+  const normalized = String(mimeType || '').toLowerCase();
+  if (normalized.includes('application/x-www-form-urlencoded')) return true;
+
+  const trimmed = String(body || '').trim();
+  if (!trimmed || !trimmed.includes('=')) return false;
+  if (isProbablyJson('', trimmed) || isProbablyXml('', trimmed)) return false;
+
+  try {
+    const entries = parseFormUrlEncoded(trimmed);
+    return entries.length > 0 && entries.some((entry) => entry.name.length > 0);
+  } catch (error) {
+    return false;
+  }
+}
+
 function isProbablyXml(mimeType = '', body = '') {
   const trimmed = body.trim();
   return mimeType.includes('xml') || (trimmed.startsWith('<') && trimmed.endsWith('>'));
@@ -632,6 +1069,16 @@ function hasBinaryCharacters(text) {
 
 function formatJson(text) {
   return JSON.stringify(JSON.parse(text), null, 2);
+}
+
+function parseFormUrlEncoded(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return [];
+
+  return Array.from(new URLSearchParams(trimmed).entries()).map(([name, value]) => ({
+    name,
+    value
+  }));
 }
 
 function formatXml(text) {
@@ -726,6 +1173,66 @@ function createCodeBlock(text) {
   return pre;
 }
 
+function createHighlightedCodeBlock(text, language) {
+  const pre = document.createElement('pre');
+  pre.className = `code-block code-highlight language-${language}`;
+  pre.innerHTML = language === 'json'
+    ? highlightJson(text)
+    : highlightJavaScript(text);
+  return pre;
+}
+
+function highlightJson(code) {
+  const tokenPattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\btrue\b|\bfalse\b|\bnull\b/g;
+
+  return highlightByPattern(code, tokenPattern, (token, offset, source) => {
+    if (token.startsWith('"') && /^\s*:/.test(source.slice(offset + token.length))) return 'token-json-key';
+    if (token.startsWith('"')) return 'token-string';
+    if (token === 'true' || token === 'false') return 'token-boolean';
+    if (token === 'null') return 'token-null';
+    return 'token-number';
+  });
+}
+
+function highlightJavaScript(code) {
+  const keywordPattern = /\b(?:async|await|break|case|catch|class|const|continue|default|delete|do|else|export|extends|finally|for|from|function|get|if|import|in|instanceof|let|new|of|return|set|static|super|switch|this|throw|try|typeof|var|void|while|yield)\b/;
+  const literalPattern = /\b(?:false|null|true|undefined)\b/;
+  const tokenPattern = /\/\*[\s\S]*?\*\/|\/\/[^\n\r]*|`(?:\\[\s\S]|[^`\\])*`|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b(?:async|await|break|case|catch|class|const|continue|default|delete|do|else|export|extends|finally|for|from|function|get|if|import|in|instanceof|let|new|of|return|set|static|super|switch|this|throw|try|typeof|var|void|while|yield|false|null|true|undefined)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
+
+  return highlightByPattern(code, tokenPattern, (token) => {
+    if (token.startsWith('//') || token.startsWith('/*')) return 'token-comment';
+    if (token.startsWith('"') || token.startsWith("'") || token.startsWith('`')) return 'token-string';
+    if (keywordPattern.test(token)) return 'token-keyword';
+    if (literalPattern.test(token)) return 'token-literal';
+    return 'token-number';
+  });
+}
+
+function highlightByPattern(code, pattern, classNameForToken) {
+  const source = String(code ?? '');
+  let html = '';
+  let lastIndex = 0;
+
+  source.replace(pattern, (token, ...args) => {
+    const offset = args[args.length - 2];
+    html += escapeHtml(source.slice(lastIndex, offset));
+    html += `<span class="${classNameForToken(token, offset, source)}">${escapeHtml(token)}</span>`;
+    lastIndex = offset + token.length;
+    return token;
+  });
+
+  return html + escapeHtml(source.slice(lastIndex));
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
 function createEmptyBlock(text) {
   const div = document.createElement('div');
   div.className = 'empty-block';
@@ -748,15 +1255,63 @@ function statusClass(status) {
   return 'neutral';
 }
 
+function methodClass(method) {
+  return `method-${String(method || '').toLowerCase()}`;
+}
+
+function resourceTypeClass(resourceType) {
+  return `resource-${resourceTypeToFilterValue(resourceType || 'other')}`;
+}
+
 function maskIfSensitive(name, value) {
-  if (requestHeaderNamesWithSensitiveValues.includes(String(name).toLowerCase())) {
-    return maskSensitive(value);
-  }
-  return value;
+  return redactValue(name, value);
 }
 
 function maskSensitive(value) {
-  const text = String(value ?? '');
-  if (text.length <= 12) return '••••';
-  return `${text.slice(0, 6)}••••${text.slice(-4)}`;
+  return REDACTED_VALUE;
+}
+
+function redactValue(name, value) {
+  if (isSensitiveName(name) || hasSensitiveValue(value)) {
+    return REDACTED_VALUE;
+  }
+
+  return value ?? '';
+}
+
+function isSensitiveName(name) {
+  const normalized = String(name ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  return sensitiveNameFragments.some((fragment) => normalized === fragment || normalized.includes(fragment));
+}
+
+function hasSensitiveValue(value) {
+  return /\bbearer\s+[^\s,;]+/i.test(String(value ?? ''));
+}
+
+function redactUrlSensitiveParams(urlValue) {
+  const url = safeUrl(urlValue);
+
+  if (!url) {
+    return redactInlineSensitiveText(urlValue);
+  }
+
+  url.searchParams.forEach((value, key) => {
+    if (isSensitiveName(key) || hasSensitiveValue(value)) {
+      url.searchParams.set(key, REDACTED_VALUE);
+    }
+  });
+
+  if (url.username) url.username = REDACTED_VALUE;
+  if (url.password) url.password = REDACTED_VALUE;
+
+  return url.toString().replaceAll('%5BREDACTED%5D', REDACTED_VALUE);
+}
+
+function redactInlineSensitiveText(text) {
+  return String(text ?? '')
+    .replace(/^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|token):\s*.*$/gim, '$1: [REDACTED]')
+    .replace(/\b(access_token|refresh_token|id_token|token|api_key|apikey|client_secret|password|passwd|secret|sensitive_string_value)=([^&\s]+)/gi, '$1=[REDACTED]')
+    .replace(/(["']?(?:access_token|refresh_token|id_token|token|api_key|apikey|client_secret|password|passwd|secret|sensitive_string_value)["']?\s*:\s*)["'][^"']*["']/gi, '$1"[REDACTED]"')
+    .replace(/\bbearer\s+[^\s,;]+/gi, 'Bearer [REDACTED]');
 }

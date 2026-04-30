@@ -37,14 +37,15 @@
           </select>
         </label>
         <label>
-          Kind
+          Resource
           <select id="kindFilter">
             <option value="all">All</option>
-            <option value="api">API</option>
-            <option value="graphql">GraphQL</option>
+            <option value="xhr-fetch">XHR/Fetch</option>
             <option value="document">Document</option>
-            <option value="file">File</option>
-            <option value="asset">Asset</option>
+            <option value="script">Script</option>
+            <option value="css">CSS</option>
+            <option value="image">Image</option>
+            <option value="font">Font</option>
             <option value="other">Other</option>
           </select>
         </label>
@@ -64,6 +65,7 @@
           <select id="bodyFilter">
             <option value="all">All</option>
             <option value="json">JSON</option>
+            <option value="form">Form</option>
             <option value="xml">XML</option>
             <option value="text">Text</option>
             <option value="javascript">JavaScript</option>
@@ -83,7 +85,7 @@
             <span>Method</span>
             <span>Status</span>
             <span>Endpoint</span>
-            <span>Kind</span>
+            <span>Type</span>
             <span>Time</span>
           </div>
           <div id="requestRows" class="request-rows empty-state">
@@ -99,15 +101,23 @@
 
           <div id="detailsContent" class="details-content hidden">
             <section class="details-header">
-              <div>
+              <div class="details-heading">
                 <div class="badges">
                   <span id="selectedMethod" class="badge"></span>
                   <span id="selectedStatus" class="badge"></span>
                   <span id="selectedKind" class="badge"></span>
                 </div>
-                <h2 id="selectedUrl"></h2>
+                <div class="selected-url">
+                  <h2 id="selectedHost"></h2>
+                  <p id="selectedPath" class="selected-path"></p>
+                  <p id="selectedUrl" class="selected-full-url"></p>
+                </div>
               </div>
-              <button id="copyCurlButton" class="button" type="button">Copy cURL</button>
+              <div class="details-actions" aria-label="Selected request actions">
+                <button id="copyCurlButton" class="button button-secondary" type="button">Copy cURL</button>
+                <button id="exportJsonButton" class="button" type="button">Export JSON</button>
+                <button id="exportTxtButton" class="button" type="button">Export TXT</button>
+              </div>
             </section>
 
             <nav class="section-tabs" aria-label="Request or response">
@@ -146,6 +156,7 @@
       <div class="format-switcher" role="group" aria-label="Body format">
         <button class="format-button active" data-format="text" type="button">Text</button>
         <button class="format-button" data-format="json" type="button">JSON</button>
+        <button class="format-button" data-format="form" type="button">Form</button>
         <button class="format-button" data-format="hex" type="button">Hex</button>
         <button class="format-button" data-format="messagepack" type="button">MessagePack</button>
         <button class="format-button" data-format="xml" type="button">XML</button>
